@@ -15,10 +15,14 @@ pipeline {
 
         CD_REPO = "https://github.com/danesh854/spingboot-cd-pipeline.git"
 
+        JAVA8_HOME = "/usr/lib/jvm/java-8-openjdk-amd64"
+
     }
 
 
+
     stages {
+
 
 
         stage('Checkout') {
@@ -34,13 +38,20 @@ pipeline {
 
 
 
+
         stage('Stage I: Build Jar') {
 
             steps {
 
-                echo "Building Spring Boot Application..."
+                echo "Building SpringBoot Application using Java8"
 
                 sh """
+
+                export JAVA_HOME=$JAVA8_HOME
+
+                export PATH=$JAVA_HOME/bin:$PATH
+
+                java -version
 
                 mvn clean package
 
@@ -52,13 +63,19 @@ pipeline {
 
 
 
+
+
         stage('Stage II: Code Coverage') {
 
             steps {
 
-                echo "Running Jacoco..."
+                echo "Running Jacoco Report"
 
                 sh """
+
+                export JAVA_HOME=$JAVA8_HOME
+
+                export PATH=$JAVA_HOME/bin:$PATH
 
                 mvn jacoco:report
 
@@ -70,13 +87,19 @@ pipeline {
 
 
 
+
+
         stage('Stage III: SCA Scan') {
 
             steps {
 
-                echo "Running OWASP Dependency Check..."
+                echo "Running OWASP Dependency Check"
 
                 sh """
+
+                export JAVA_HOME=$JAVA8_HOME
+
+                export PATH=$JAVA_HOME/bin:$PATH
 
                 mvn org.owasp:dependency-check-maven:check
 
@@ -88,17 +111,25 @@ pipeline {
 
 
 
+
+
+
         stage('Stage IV: SonarQube SAST') {
 
             steps {
 
-                echo "Running SonarQube Analysis..."
+                echo "Running Sonar Analysis"
 
 
                 withSonarQubeEnv('mysonarqube') {
 
 
                     sh """
+
+                    export JAVA_HOME=$JAVA8_HOME
+
+                    export PATH=$JAVA_HOME/bin:$PATH
+
 
                     mvn sonar:sonar \
                     -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml \
@@ -117,11 +148,17 @@ pipeline {
 
 
 
+
+
         stage('Stage V: Quality Gate') {
 
             steps {
 
+                echo "Checking Sonar Quality Gate"
+
+
                 script {
+
 
                     timeout(time: 2, unit: 'MINUTES') {
 
@@ -131,7 +168,9 @@ pipeline {
 
                         if (qg.status != 'OK') {
 
-                            error "Quality Gate Failed: ${qg.status}"
+
+                            error "Quality Gate Failed : ${qg.status}"
+
 
                         }
 
@@ -146,11 +185,15 @@ pipeline {
 
 
 
+
+
+
+
         stage('Stage VI: Docker Build') {
 
             steps {
 
-                echo "Building Docker Image..."
+                echo "Building Docker Image"
 
 
                 sh """
@@ -167,13 +210,18 @@ pipeline {
 
 
 
+
+
+
+
+
         stage('Stage VII: Push Image To ECR') {
 
 
             steps {
 
 
-                echo "Logging into AWS ECR..."
+                echo "Pushing Docker Image To AWS ECR"
 
 
                 sh """
@@ -183,6 +231,7 @@ pipeline {
                 | docker login \
                 --username AWS \
                 --password-stdin $ECR_REGISTRY
+
 
 
                 docker push \
@@ -198,12 +247,19 @@ pipeline {
 
 
 
-        stage('Stage VIII: Trivy Image Scan') {
+
+
+
+
+
+        stage('Stage VIII: Trivy Scan') {
 
 
             steps {
 
-                echo "Scanning Image..."
+
+                echo "Scanning Docker Image"
+
 
                 sh """
 
@@ -212,11 +268,18 @@ pipeline {
                 $ECR_REGISTRY/$IMAGE_NAME:$IMAGE_TAG \
                 > trivyresults.txt || true
 
+
                 """
 
             }
 
+
         }
+
+
+
+
+
 
 
 
@@ -228,7 +291,7 @@ pipeline {
             steps {
 
 
-                echo "Running Smoke Test..."
+                echo "Testing Docker Container"
 
 
                 sh """
@@ -240,6 +303,7 @@ pipeline {
                 --name smokerun \
                 -p 8080:8080 \
                 $ECR_REGISTRY/$IMAGE_NAME:$IMAGE_TAG
+
 
 
                 sleep 60
@@ -260,20 +324,31 @@ pipeline {
 
 
 
-        stage('Stage X: Update GitOps Repo') {
+
+
+
+
+
+        stage('Stage X: Update GitOps Repository') {
 
 
             steps {
 
 
-                echo "Updating Kubernetes Manifest..."
+                echo "Updating Kubernetes Deployment Image Tag"
+
 
 
                 withCredentials([usernamePassword(
+                    
                     credentialsId: 'github-token',
+                    
                     usernameVariable: 'GIT_USER',
+                    
                     passwordVariable: 'GIT_TOKEN'
+                
                 )]) {
+
 
 
                 sh """
@@ -284,10 +359,14 @@ pipeline {
                 rm -rf spingboot-cd-pipeline
 
 
+
                 git clone https://${GIT_USER}:${GIT_TOKEN}@github.com/danesh854/spingboot-cd-pipeline.git
 
 
+
                 cd spingboot-cd-pipeline
+
+
 
 
 
@@ -297,9 +376,13 @@ pipeline {
 
 
 
+
+
+
                 git config user.email "jenkins@example.com"
 
                 git config user.name "jenkins"
+
 
 
 
@@ -308,7 +391,7 @@ pipeline {
 
 
                 git commit \
-                -m "Updated image tag to $IMAGE_TAG"
+                -m "Updated image tag $IMAGE_TAG" || true
 
 
 
@@ -330,19 +413,22 @@ pipeline {
 
 
 
+
+
+
     post {
 
 
         success {
 
-            echo "CI Completed Successfully. ArgoCD will deploy to EKS."
+            echo "SUCCESS: Image pushed to ECR and GitOps updated. ArgoCD deploying..."
 
         }
 
 
         failure {
 
-            echo "Pipeline Failed."
+            echo "Pipeline Failed"
 
         }
 
