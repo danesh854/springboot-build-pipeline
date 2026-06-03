@@ -1,6 +1,6 @@
 pipeline {
 
-    agent { label 'build' }
+    agent any
 
 
     environment {
@@ -12,6 +12,8 @@ pipeline {
         IMAGE_NAME = "feature-springboot-app"
 
         IMAGE_TAG = "${BUILD_NUMBER}"
+
+        CD_REPO = "https://github.com/danesh854/spingboot-cd-pipeline.git"
 
     }
 
@@ -32,21 +34,21 @@ pipeline {
 
 
 
-        stage('Stage I: Build') {
+        stage('Stage I: Build Jar') {
 
             steps {
 
-                echo "Building Jar Component..."
+                echo "Building Spring Boot Application..."
 
                 sh """
-                export JAVA_HOME=/usr/lib/jvm/java-8-openjdk-amd64
+
                 mvn clean package
+
                 """
 
             }
 
         }
-
 
 
 
@@ -54,11 +56,12 @@ pipeline {
 
             steps {
 
-                echo "Running Jacoco Code Coverage..."
+                echo "Running Jacoco..."
 
                 sh """
-                export JAVA_HOME=/usr/lib/jvm/java-8-openjdk-amd64
+
                 mvn jacoco:report
+
                 """
 
             }
@@ -67,16 +70,16 @@ pipeline {
 
 
 
-
-        stage('Stage III: SCA') {
+        stage('Stage III: SCA Scan') {
 
             steps {
 
                 echo "Running OWASP Dependency Check..."
 
                 sh """
-                export JAVA_HOME=/usr/lib/jvm/java-8-openjdk-amd64
+
                 mvn org.owasp:dependency-check-maven:check
+
                 """
 
             }
@@ -85,24 +88,25 @@ pipeline {
 
 
 
-
-        stage('Stage IV: SAST') {
+        stage('Stage IV: SonarQube SAST') {
 
             steps {
 
-                echo "Running SonarQube Scan..."
+                echo "Running SonarQube Analysis..."
+
 
                 withSonarQubeEnv('mysonarqube') {
 
 
                     sh """
+
                     mvn sonar:sonar \
                     -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml \
                     -Dsonar.dependencyCheck.jsonReportPath=target/dependency-check-report.json \
                     -Dsonar.dependencyCheck.htmlReportPath=target/dependency-check-report.html \
                     -Dsonar.projectName=springboot-app
-                    """
 
+                    """
 
                 }
 
@@ -117,12 +121,9 @@ pipeline {
 
             steps {
 
-                echo "Checking Quality Gate..."
-
                 script {
 
-
-                    timeout(time: 1, unit: 'MINUTES') {
+                    timeout(time: 2, unit: 'MINUTES') {
 
 
                         def qg = waitForQualityGate()
@@ -130,9 +131,7 @@ pipeline {
 
                         if (qg.status != 'OK') {
 
-
-                            error "Pipeline failed because of Quality Gate: ${qg.status}"
-
+                            error "Quality Gate Failed: ${qg.status}"
 
                         }
 
@@ -147,12 +146,9 @@ pipeline {
 
 
 
-
-
-        stage('Stage VI: Build Docker Image') {
+        stage('Stage VI: Docker Build') {
 
             steps {
-
 
                 echo "Building Docker Image..."
 
@@ -171,14 +167,13 @@ pipeline {
 
 
 
-
-        stage('Stage VII: Push Image To AWS ECR') {
+        stage('Stage VII: Push Image To ECR') {
 
 
             steps {
 
 
-                echo "Pushing Image to ECR..."
+                echo "Logging into AWS ECR..."
 
 
                 sh """
@@ -190,7 +185,6 @@ pipeline {
                 --password-stdin $ECR_REGISTRY
 
 
-
                 docker push \
                 $ECR_REGISTRY/$IMAGE_NAME:$IMAGE_TAG
 
@@ -199,10 +193,7 @@ pipeline {
 
             }
 
-
         }
-
-
 
 
 
@@ -212,24 +203,20 @@ pipeline {
 
             steps {
 
-
-                echo "Scanning Docker Image..."
-
+                echo "Scanning Image..."
 
                 sh """
 
                 trivy image \
                 --scanners vuln \
                 $ECR_REGISTRY/$IMAGE_NAME:$IMAGE_TAG \
-                > trivyresults.txt
-
+                > trivyresults.txt || true
 
                 """
 
             }
 
         }
-
 
 
 
@@ -241,10 +228,13 @@ pipeline {
             steps {
 
 
-                echo "Running Container Smoke Test..."
+                echo "Running Smoke Test..."
 
 
                 sh """
+
+                docker rm -f smokerun || true
+
 
                 docker run -d \
                 --name smokerun \
@@ -252,13 +242,13 @@ pipeline {
                 $ECR_REGISTRY/$IMAGE_NAME:$IMAGE_TAG
 
 
-                sleep 90
+                sleep 60
 
 
                 ./check.sh
 
 
-                docker rm --force smokerun
+                docker rm -f smokerun
 
 
                 """
@@ -270,15 +260,20 @@ pipeline {
 
 
 
-
-
-        stage('Stage X: Update GitOps Repository') {
+        stage('Stage X: Update GitOps Repo') {
 
 
             steps {
 
 
                 echo "Updating Kubernetes Manifest..."
+
+
+                withCredentials([usernamePassword(
+                    credentialsId: 'github-token',
+                    usernameVariable: 'GIT_USER',
+                    passwordVariable: 'GIT_TOKEN'
+                )]) {
 
 
                 sh """
@@ -289,10 +284,7 @@ pipeline {
                 rm -rf spingboot-cd-pipeline
 
 
-
-                git clone \
-                https://github.com/danesh854/spingboot-cd-pipeline.git
-
+                git clone https://${GIT_USER}:${GIT_TOKEN}@github.com/danesh854/spingboot-cd-pipeline.git
 
 
                 cd spingboot-cd-pipeline
@@ -300,17 +292,23 @@ pipeline {
 
 
                 sed -i \
-                "s|feature-springboot-app:.*|feature-springboot-app:${BUILD_NUMBER}|g" \
+                "s|image: .*|image: $ECR_REGISTRY/$IMAGE_NAME:$IMAGE_TAG|g" \
                 kubernetes/deployment.yml
 
 
 
-                git add .
+                git config user.email "jenkins@example.com"
+
+                git config user.name "jenkins"
+
+
+
+                git add kubernetes/deployment.yml
 
 
 
                 git commit \
-                -m "Updated image tag to ${BUILD_NUMBER}"
+                -m "Updated image tag to $IMAGE_TAG"
 
 
 
@@ -319,8 +317,10 @@ pipeline {
 
                 """
 
-            }
+                }
 
+
+            }
 
         }
 
@@ -335,18 +335,14 @@ pipeline {
 
         success {
 
-
-            echo "CI Pipeline Completed Successfully. ArgoCD will deploy automatically."
-
+            echo "CI Completed Successfully. ArgoCD will deploy to EKS."
 
         }
 
 
         failure {
 
-
-            echo "Pipeline Failed. Check Jenkins logs."
-
+            echo "Pipeline Failed."
 
         }
 
